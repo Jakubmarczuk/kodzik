@@ -1,1 +1,230 @@
+"""
+centroid_with_extra_vertices.py
 
+Obliczanie środka ciężkości (centroid) z następującymi możliwościami:
+- centroid wielokąta (jednorodna gęstość) metodą pola
+- możliwość dodania dodatkowych wierzchołków do wielokąta:
+    - domyślnie wierzchołki dodatkowe są dopisywane na końcu listy wierzchołków
+    - można wstawić w konkretnym miejscu
+    - opcjonalnie można utworzyć wielokąt jako otoczkę wypukłą (convex hull) ze wszystkich punktów
+- centroid punktów dyskretnych (masy)
+- połączenie wielokąta + dodatkowe punkty masowe
+- zabezpieczenia dla degeneracji (pole ~ 0)
+
+Autor: Copilot (przykład)
+"""
+
+from typing import List, Tuple, Optional
+
+Point = Tuple[float, float]
+PointMass = Tuple[float, float, float]  # (x, y, mass)
+
+
+def polygon_area_and_centroid(vertices: List[Point]) -> Tuple[float, Point]:
+    """
+    Liczy signed area (A) i centroid (Cx, Cy) wielokąta.
+    vertices: lista (x, y) w kolejności (nie trzeba powtarzać pierwszego punktu).
+    Zwraca (area, (cx, cy)). area jest signed (ujemne gdy kolejność odwrotna).
+    """
+    n = len(vertices)
+    if n == 0:
+        return 0.0, (0.0, 0.0)
+    if n < 3:
+        # Dla <3 punktów nie ma pola — centroid jako średnia
+        avg_x = sum(x for x, _ in vertices) / n
+        avg_y = sum(y for _, y in vertices) / n
+        return 0.0, (avg_x, avg_y)
+
+    area_twice = 0.0
+    cx_term = 0.0
+    cy_term = 0.0
+
+    for i in range(n):
+        x0, y0 = vertices[i]
+        x1, y1 = vertices[(i + 1) % n]
+        cross = x0 * y1 - x1 * y0
+        area_twice += cross
+        cx_term += (x0 + x1) * cross
+        cy_term += (y0 + y1) * cross
+
+    area = area_twice / 2.0
+    if abs(area) < 1e-12:
+        # Degenerate — zwróć pole 0 i centroid jako średnią wierzchołków
+        avg_x = sum(x for x, _ in vertices) / n
+        avg_y = sum(y for _, y in vertices) / n
+        return 0.0, (avg_x, avg_y)
+
+    cx = cx_term / (6.0 * area)
+    cy = cy_term / (6.0 * area)
+    return area, (cx, cy)
+
+
+def centroid_of_point_masses(point_masses: List[PointMass]) -> Tuple[float, Point]:
+    """
+    Punktowe masy: lista (x, y, m).
+    Zwraca (total_mass, (cx, cy)). Jeśli suma mas = 0 -> (0, (0,0)).
+    """
+    total_m = 0.0
+    mx = 0.0
+    my = 0.0
+    for x, y, m in point_masses:
+        total_m += m
+        mx += m * x
+        my += m * y
+
+    if abs(total_m) < 1e-12:
+        return 0.0, (0.0, 0.0)
+    return total_m, (mx / total_m, my / total_m)
+
+
+# --- pomoc: monotone chain (convex hull) ---
+def convex_hull(points: List[Point]) -> List[Point]:
+    """
+    Monotone chain algorithm.
+    Zwraca listę punktów otoczki wypukłej w kolejności przeciwnie do ruchu wskazówek (CCW),
+    bez powtarzania pierwszego punktu na końcu.
+    Jeśli liczba punktów < 3, zwraca unikalne punkty w porządku rosnącym.
+    """
+    pts = sorted(set(points))
+    if len(pts) <= 1:
+        return pts[:]
+
+    def cross(o: Point, a: Point, b: Point) -> float:
+        return (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0])
+
+    lower: List[Point] = []
+    for p in pts:
+        while len(lower) >= 2 and cross(lower[-2], lower[-1], p) <= 0:
+            lower.pop()
+        lower.append(p)
+
+    upper: List[Point] = []
+    for p in reversed(pts):
+        while len(upper) >= 2 and cross(upper[-2], upper[-1], p) <= 0:
+            upper.pop()
+        upper.append(p)
+
+    # Połączenie (bez ostatnich punktów bo się powtarzają)
+    hull = lower[:-1] + upper[:-1]
+    return hull
+
+
+# --- funkcje do dodawania wierzchołków ---
+def append_vertex(vertices: Optional[List[Point]], vertex: Point) -> List[Point]:
+    vertices = list(vertices) if vertices else []
+    vertices.append(vertex)
+    return vertices
+
+
+def insert_vertex(vertices: Optional[List[Point]], vertex: Point, index: int = 0) -> List[Point]:
+    vertices = list(vertices) if vertices else []
+    if index < 0:
+        index = 0
+    if index > len(vertices):
+        index = len(vertices)
+    vertices.insert(index, vertex)
+    return vertices
+
+
+# --- główna funkcja łącząca ---
+def combined_centroid(
+    polygon_vertices: Optional[List[Point]] = None,
+    extra_vertices: Optional[List[Point]] = None,
+    polygon_density: float = 1.0,
+    extra_point_masses: Optional[List[PointMass]] = None,
+    use_convex_hull: bool = False
+) -> Tuple[float, Point]:
+    """
+    Oblicza centroid kombinacji:
+    - polygon_vertices: lista wierzchołków bazowego wielokąta (może być None)
+    - extra_vertices: dodatkowe wierzchołki, które zostaną dołączone do polygon_vertices
+        * domyślnie są dopisane na końcu (zachowując porządek)
+        * jeśli polygon_vertices jest None, użyjemy extra_vertices jako źródła wierzchołków
+    - polygon_density: gęstość powierzchniowa (masa na jednostkę pola) dla obszaru
+    - extra_point_masses: lista (x, y, mass) dodatkowych mas punktowych (nie wierzchołków)
+    - use_convex_hull: jeśli True, najpierw zbudujemy otoczkę wypukłą ze wszystkich wierzchołków
+        (uwaga: wnętrzne punkty zostaną odrzucone — użyte gdy chcesz "naprawić" porządek
+         lub utworzyć prosty wielokąt z nieuporządkowanych punktów)
+
+    Zwraca (total_mass, (cx, cy)).
+    Jeśli total_mass == 0 -> (0, (0,0)).
+    """
+    # Złóż listę wierzchołków
+    vertices: List[Point] = []
+    if polygon_vertices:
+        vertices.extend(polygon_vertices)
+    if extra_vertices:
+        vertices.extend(extra_vertices)
+
+    # Jeśli użytkownik chce użyć convex hull — zbuduj go (może zmienić kolejność i usunąć punkty wewnętrzne)
+    if use_convex_hull and vertices:
+        vertices = convex_hull(vertices)
+
+    total_mass = 0.0
+    mx = 0.0
+    my = 0.0
+
+    # Jeśli mamy wierzchołki — traktujemy je jako obszarowy wielokąt
+    if vertices:
+        area, (px, py) = polygon_area_and_centroid(vertices)
+        polygon_area = abs(area)
+        if polygon_area > 1e-12:
+            poly_mass = polygon_density * polygon_area
+            total_mass += poly_mass
+            mx += poly_mass * px
+            my += poly_mass * py
+        else:
+            # Degenerate polygon: brak pola -> traktujemy wierzchołki jako zbiory punktów
+            # Przyjmujemy masę przypadającą na wierzchołek równą polygon_density (można to zmienić)
+            per_vertex_mass = polygon_density
+            for x, y in vertices:
+                total_mass += per_vertex_mass
+                mx += per_vertex_mass * x
+                my += per_vertex_mass * y
+
+    # Dodaj masy punktowe (nie wierzchołki)
+    if extra_point_masses:
+        for x, y, m in extra_point_masses:
+            total_mass += m
+            mx += m * x
+            my += m * y
+
+    if abs(total_mass) < 1e-12:
+        return 0.0, (0.0, 0.0)
+    return total_mass, (mx / total_mass, my / total_mass)
+
+
+if __name__ == "__main__":
+    # Przykłady użycia
+
+    # 1) Podstawowy prostokąt
+    rect = [(0, 0), (2, 0), (2, 1), (0, 1)]
+    area, c = polygon_area_and_centroid(rect)
+    print("Prostokąt: area =", area, "centroid =", c)  # oczekiwany (1.0, 0.5)
+
+    # 2) Dopisanie dodatkowego wierzchołka (np. załóżmy że rozszerzamy wielokąt)
+    extra_v = [(3, 0.5)]
+    total_m, combined_c = combined_centroid(polygon_vertices=rect, extra_vertices=extra_v, polygon_density=1.0)
+    print("Po dopisaniu wierzchołka: masa =", total_m, "centroid =", combined_c)
+
+    # 3) Wstawienie wierzchołka w określone miejsce (np. index=1)
+    rect2 = insert_vertex(rect, (0.5, 0.2), index=1)
+    area2, c2 = polygon_area_and_centroid(rect2)
+    print("Rect z wstawionym wierzchołkiem: area =", area2, "centroid =", c2)
+
+    # 4) Użycie convex hull z nieuporządkowanych punktów (tworzy prosty wielokąt)
+    pts = [(0, 0), (1, 0.2), (0.5, 0.4), (2, 0), (1, 1)]
+    hull = convex_hull(pts)
+    print("Otoczka wypukła (hull):", hull)
+    ah, ch = polygon_area_and_centroid(hull)
+    print("Hull area, centroid:", ah, ch)
+
+    # 5) Połączenie wielokąta z dodatkowymi masami punktowymi
+    extras = [(0, 3, 2.0), (2, -1, 1.0)]
+    total_m2, combined_c2 = combined_centroid(polygon_vertices=rect, extra_point_masses=extras, polygon_density=1.0)
+    print("Prostokąt + masy punktowe: masa =", total_m2, "centroid =", combined_c2)
+
+    # 6) Tylko dodatkowe wierzchołki (bez początkowego polygon_vertices)
+    only_extra = [(0, 0), (4, 0), (0, 3)]
+    total_m3, c3 = combined_centroid(polygon_vertices=None, extra_vertices=only_extra, polygon_density=1.0)
+    print("Tylko extra wierzchołki (trójkąt): masa =", total_m3, "centroid =", c3)
